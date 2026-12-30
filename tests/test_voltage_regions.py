@@ -6,8 +6,12 @@ import pytest
 from warpx_geometry import (
     Box,
     Cylinder,
+    CylinderZ,
     CylinderZ_hollow,
     Geometry,
+    PolygonRZ,
+    Rotate,
+    Scale,
     Translate,
 )
 from warpx_geometry.geometry import evaluate_expr
@@ -75,6 +79,44 @@ def test_shifted_conductor_region_follows_the_shape():
     expr = Geometry(tube.named("t", 7)).to_potential_expr()
     assert potential(expr, 0.0175, z=0.25) == 7
     assert potential(expr, 0.0175, z=0.05) == 0
+
+
+@pytest.mark.parametrize("rz", [False, True])
+def test_named_conductor_inside_translate_follows_the_shape(rz):
+    rod = CylinderZ(0.003, 0, 0.01, name="rod", default_voltage=-500)
+    expr = Geometry(Translate(rod, z=0.03), rz=rz).to_potential_expr()
+    assert potential(expr, 0.001, z=0.035) == -500
+    assert potential(expr, 0.001, z=0.005) == 0
+
+
+@pytest.mark.parametrize("rz", [False, True])
+def test_named_polygon_inside_nested_transforms_follows_the_shape(rz):
+    ring = PolygonRZ([(0, 0.01), (0.01, 0.01), (0.01, 0.02), (0, 0.02)])
+    ring.named("pe", 1000)
+    # flipped in z, then doubled in z and moved: z in [0.08, 0.1]
+    obj = Translate(Scale(Rotate(ring, np.pi, axis="x"), sz=2), z=0.1)
+    expr = Geometry(obj, rz=rz).to_potential_expr()
+    assert potential(expr, 0.015, z=0.09) == 1000
+    assert potential(expr, 0.015, z=0.005) == 0
+    assert potential(expr, 0.015, z=-0.01) == 0
+
+
+def test_named_conductor_inside_rotate_follows_the_shape():
+    plate = Box(0, 0.01, -0.001, 0.001, -0.001, 0.001, name="p", default_voltage=3)
+    expr = Geometry(Rotate(plate, np.pi / 2, axis="z")).to_potential_expr()
+    assert potential(expr, 0.0, 0.005) == 3
+    assert potential(expr, 0.005, 0.0) == 0
+
+
+def test_named_conductor_used_at_two_places_gets_its_voltage_at_both():
+    rod = CylinderZ(0.003, 0, 0.01, name="rod", default_voltage=-500)
+    geo = Geometry(rod + Translate(rod, z=0.03))
+    assert list(geo.conductors) == ["rod"]
+    assert geo.conductors["rod"] is rod
+    expr = geo.to_potential_expr()
+    assert potential(expr, 0.001, z=0.005) == -500
+    assert potential(expr, 0.001, z=0.035) == -500
+    assert potential(expr, 0.001, z=0.02) == 0
 
 
 def test_unbounded_conductor_has_no_infinite_values():

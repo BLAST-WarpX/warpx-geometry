@@ -39,6 +39,7 @@ eval() still returns 0/1 (inside/outside) for plotting and tests.
 """
 
 import collections.abc
+import copy
 import os
 import re
 import sys
@@ -227,18 +228,36 @@ class BaseObject:
         """Return the sub-objects this object is built from."""
         return ()
 
-    def collect_named(self, registry: dict) -> None:
+    def _transforms(self) -> tuple:
+        """Return (self,) for a transform (Translate, Scale, Rotate), else ()."""
+        return ()
+
+    def collect_named(
+        self, registry: dict, placements: dict | None = None, _outer: tuple = ()
+    ) -> None:
         """Populate registry with {name: obj} for all named conductors in this tree.
 
         A named object registers itself and hides any names below it.
+
+        If placements is given, it gets {name: {key: placed}}, where placed is
+        the object with the transforms above it in the tree applied, i.e., where
+        the conductor really is, one entry per distinct path to it (a named
+        object used at several places has several).
         """
         if self.name is not None:
             if registry.get(self.name, self) is not self:
                 raise ValueError(f"conductor name {self.name!r} is used twice")
             registry[self.name] = self
+            if placements is not None:
+                placed = self
+                for transform in reversed(_outer):  # innermost first
+                    placed = transform._applied_to(placed)
+                key = tuple(id(t) for t in _outer)
+                placements.setdefault(self.name, {}).setdefault(key, placed)
             return
+        outer = _outer + self._transforms()
         for child in self._children():
-            child.collect_named(registry)
+            child.collect_named(registry, placements, outer)
 
     def signed_value(self, x, y, z, rz: bool = False):
         """Evaluate the WarpX expression numerically (> 0 inside, < 0 outside).
@@ -470,6 +489,27 @@ def _min(*args: str) -> str:
     return _nest("min", args)
 
 
+def _union_all(objs: list):
+    """Return the union of objs as a balanced tree (the object itself for one)."""
+    if len(objs) == 1:
+        return objs[0]
+    mid = len(objs) // 2
+    return Union(_union_all(objs[:mid]), _union_all(objs[mid:]))
+
+
+def _collect_conductors(obj) -> tuple[dict, dict]:
+    """Return ({name: obj}, {name: placed}) for the named conductors in obj.
+
+    placed is where the conductor is in the whole geometry: the named object
+    with the transforms above it applied, or the union of all places where
+    the same named object is used.
+    """
+    registry, placements = {}, {}
+    obj.collect_named(registry, placements)
+    placed = {name: _union_all(list(p.values())) for name, p in placements.items()}
+    return registry, placed
+
+
 def _flatten(obj, cls) -> list:
     """Return the operands of a chain of cls (e.g. a + b + c) as a flat list."""
     # iterative, so that long chains do not hit the recursion limit
@@ -595,6 +635,15 @@ class Translate(BaseObject):
     def _children(self):
         return (self.obj,)
 
+    def _transforms(self):
+        return (self,)
+
+    def _applied_to(self, obj):
+        """Return this transform applied to obj instead of self.obj."""
+        transform = copy.copy(self)
+        transform.obj, transform.name, transform.default_voltage = obj, None, 0
+        return transform
+
     def eval(self, x, y, z):
         return self.obj.eval(x - self.dx, y - self.dy, z - self.dz)
 
@@ -663,6 +712,15 @@ class Scale(BaseObject):
 
     def _children(self):
         return (self.obj,)
+
+    def _transforms(self):
+        return (self,)
+
+    def _applied_to(self, obj):
+        """Return this transform applied to obj instead of self.obj."""
+        transform = copy.copy(self)
+        transform.obj, transform.name, transform.default_voltage = obj, None, 0
+        return transform
 
     def eval(self, x, y, z):
         return self.obj.eval(x / self.sx, y / self.sy, z / self.sz)
@@ -769,6 +827,15 @@ class Rotate(BaseObject):
 
     def _children(self):
         return (self.obj,)
+
+    def _transforms(self):
+        return (self,)
+
+    def _applied_to(self, obj):
+        """Return this transform applied to obj instead of self.obj."""
+        transform = copy.copy(self)
+        transform.obj, transform.name, transform.default_voltage = obj, None, 0
+        return transform
 
     def eval(self, x, y, z):
         c, s = np.cos(self.angle), np.sin(self.angle)
@@ -1427,8 +1494,9 @@ class Geometry:
     def __init__(self, obj, rz: bool = False):
         self.object = obj
         self.rz = rz
-        self.conductors: dict = {}
-        self.object.collect_named(self.conductors)
+        # conductors: {name: the named object}; _placed: {name: where it is in
+        # the geometry, with the transforms above it applied}
+        self.conductors, self._placed = _collect_conductors(obj)
 
     def build_eb_expr(self) -> str:
         """Return the WarpX embedded-boundary expression string.
@@ -1487,6 +1555,8 @@ class Geometry:
                 f"available: {sorted(self.conductors)}"
             )
         if margin is None:
+            # from the named objects: Scale does not rescale expression values,
+            # so a margin in their units stays the same fraction of the size
             margin = _default_margin(self.conductors.values(), self.rz)
 
         parts, names = [], []
@@ -1498,7 +1568,7 @@ class Geometry:
                     continue
             except (TypeError, ValueError):
                 pass  # string voltages are never skipped
-            parts.append((obj._region_expr(self.rz, margin), voltage))
+            parts.append((self._placed[name]._region_expr(self.rz, margin), voltage))
             names.append(name)
 
         if not parts:

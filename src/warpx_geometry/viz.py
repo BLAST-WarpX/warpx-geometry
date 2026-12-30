@@ -24,7 +24,7 @@ from matplotlib import pyplot as plt
 from matplotlib.cm import ScalarMappable
 from matplotlib.patches import Patch
 
-from .geometry import BaseObject, Geometry, Union
+from .geometry import BaseObject, Geometry, Union, _collect_conductors
 
 UNITS = {"m": 1.0, "cm": 1e2, "mm": 1e3, "um": 1e6}
 PALETTE = plt.get_cmap("tab10").colors
@@ -42,13 +42,18 @@ class Component:
     field: np.ndarray  # signed function on the grid
 
 
-def _resolve(geometry, rz):
-    """Return (whole object, rz, {label: object}) for any supported input."""
+def _resolve(geometry, rz, placed=False):
+    """Return (whole object, rz, {label: object}) for any supported input.
+
+    With placed=True the objects of named conductors are where they are in the
+    whole geometry (with the transforms above them applied).
+    """
     if isinstance(geometry, Geometry):
-        whole, default_rz, named = geometry.object, geometry.rz, geometry.conductors
+        whole, default_rz = geometry.object, geometry.rz
+        named = geometry._placed if placed else geometry.conductors
     elif isinstance(geometry, BaseObject):
-        whole, default_rz, named = geometry, False, {}
-        geometry.collect_named(named)
+        whole, default_rz = geometry, False
+        named = _collect_conductors(geometry)[1 if placed else 0]
     elif isinstance(geometry, dict):
         objs = list(geometry.values())
         whole = objs[0]
@@ -74,7 +79,8 @@ def _field(obj, rz, X, Y, Z):
 
 def _components(geometry, rz, X, Y, Z, volt_dict=None, clip_field=None):
     """Evaluate the geometry on the grid, split into named components."""
-    whole, rz, named = _resolve(geometry, rz)
+    whole, rz, named = _resolve(geometry, rz, placed=True)
+    voltages = _resolve(geometry, rz)[2]  # the named objects carry the voltages
     volt_dict = volt_dict or {}
     f_all = _field(whole, rz, X, Y, Z)
     if clip_field is not None:
@@ -87,7 +93,7 @@ def _components(geometry, rz, X, Y, Z, volt_dict=None, clip_field=None):
     for label, obj in named.items():
         f = _field(obj, rz, X, Y, Z)
         f_named = f if f_named is None else np.maximum(f_named, f)
-        voltage = volt_dict.get(label, obj.default_voltage)
+        voltage = volt_dict.get(label, voltages[label].default_voltage)
         # intersect with the whole geometry so differences are respected
         parts.append(Component(label, voltage, np.minimum(f_all, f)))
     rest = np.minimum(f_all, -f_named)

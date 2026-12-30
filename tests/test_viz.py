@@ -11,8 +11,15 @@ import pytest
 from matplotlib import colors as mcolors
 from matplotlib import pyplot as plt
 
-from warpx_geometry import Box, Cylinder, CylinderZ, CylinderZ_hollow, Geometry
-from warpx_geometry.viz import plot_2d
+from warpx_geometry import (
+    Box,
+    Cylinder,
+    CylinderZ,
+    CylinderZ_hollow,
+    Geometry,
+    Translate,
+)
+from warpx_geometry.viz import _components, plot_2d
 
 
 @pytest.fixture(autouse=True)
@@ -34,6 +41,17 @@ def legend_colors(ax):
         t.get_text(): mcolors.to_hex(h.get_facecolor())
         for t, h in zip(legend.get_texts(), legend.legend_handles, strict=True)
     }
+
+
+def test_named_component_inside_translate_is_at_the_moved_place():
+    rod = CylinderZ(0.003, 0, 0.01, name="rod", default_voltage=5)
+    z = np.array([0.005, 0.035])
+    zero = np.zeros(2)
+    for geo in (Translate(rod, z=0.03), Geometry(Translate(rod, z=0.03))):
+        (part,) = _components(geo, None, zero, zero, z)
+        assert part.label == "rod"
+        assert part.voltage == 5
+        assert part.field[0] < 0 < part.field[1]
 
 
 class TestPlot2D:
