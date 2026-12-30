@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The release workflow creates a GitHub release with the changelog entry and the built
   files, and stops before publishing if the changelog has no entry for the version.
 
+### Fixed
+
+- `to_potential_expr` and the conductor colors of `plot_2d`/`plot_3d` put a named conductor
+  inside `Translate`, `Scale` or `Rotate` where it is in the geometry, not at its
+  untransformed position. A named object used at several places gets its voltage at all of
+  them.
+
 ## [0.4.0] - 2026-10-31
 
 ### Added
